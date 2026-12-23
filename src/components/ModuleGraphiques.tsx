@@ -9,7 +9,9 @@ export default function ModuleGraphiques({ ventes, depenses }: any) {
     return acc;
   }, {});
 
-  const dataVentes = Object.values(ventesParJour).slice(-7); // On garde les 7 derniers jours
+  const dataVentes = Object.values(ventesParJour)
+    .sort((x: any, y: any) => x.date.split('/').reverse().join('').localeCompare(y.date.split('/').reverse().join('')))
+    .slice(-7); // On garde les 7 derniers jours
 
   // 2. Préparer les données pour le graphique des dépenses (par catégorie)
   const depensesParCategorie = depenses.reduce((acc: any, d: any) => {
