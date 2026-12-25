@@ -1,9 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Clock, AlertTriangle, TrendingUp, Zap, Plus, X, Trash2, User, LogIn, LogOut } from 'lucide-react';
+import { Clock, AlertTriangle, TrendingUp, Zap, Plus, X, Trash2, User, LogIn, LogOut } from 'lucide-react';
 import { db } from '../firebase'; 
-import { collection, onSnapshot, addDoc, deleteDoc, doc, updatedDoc, setDoc } from 'firebase/firestore';
-import { getAuth, signInWithEmailAndPassword } from "firebase/auth";
-import ModuleGraphiques from './ModuleGraphiques'; 
+import { collection, onSnapshot, addDoc, deleteDoc, doc, updateDoc, setDoc, writeBatch, increment } from 'firebase/firestore';
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "firebase/auth";
+import ModuleGraphiques from './ModuleGraphiques';
+import TableauDeBord from './TableauDeBord';
+import Historique from './Historique';
+import Inventaire from './Inventaire';
+import Presences from './Presences';
+import { DEVISE } from './commun';
 
 const EMPLOYES_INITIAUX = [
   { id: 1, nom: 'Marie K.', poste: 'Vendeuse', presence: 95, ponctualite: 90, productivite: 85 },
@@ -34,6 +39,9 @@ const useLocalStorage = (key: string, initialValue: any): [any, (value: any) => 
   return [value, setValue];
 };
 
+// Les plus récents d'abord (Firestore ne trie pas tout seul)
+const recents = (liste: any[]) => [...liste].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
 const calculerMotivation = (e: any) => Math.round(e.presence * 0.30 + e.ponctualite * 0.25 + e.productivite * 0.45);
 
 const getColor = (score: number) => {
@@ -41,17 +49,6 @@ const getColor = (score: number) => {
   if (score >= 60) return { text: 'text-orange-400', bg: 'bg-orange-500', label: 'À surveiller' };
   return { text: 'text-red-400', bg: 'bg-red-500', label: 'Urgent' };
 };
-
-const KpiCard = ({ icon: Icon, title, value, subtitle, color }: any) => (
-  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex items-center gap-4">
-    <div className={`p-3 rounded-lg ${color}`}><Icon size={24} /></div>
-    <div>
-      <p className="text-slate-400 text-xs uppercase tracking-wider">{title}</p>
-      <p className="text-2xl font-bold text-white">{value}</p>
-      <p className="text-slate-500 text-xs">{subtitle}</p>
-    </div>
-  </div>
-);
 
 const MotivationGauge = ({ score, size = 160 }: { score: number; size?: number }) => {
   const radius = size === 160 ? 60 : 40;
@@ -271,17 +268,27 @@ const ModuleProduits = ({produits, estAdmin, mdpPatron }:any) => {
   };
 
 const reapprovisionnerStock = async (id: string, quantiteAjoutee: number) => {
-    try {
-      const produit = produits.find((p: any) => p.id === id);
-      if (produit) {
-        const nouveauStock = produit.quantite + quantiteAjoutee;
-        await updateDoc(doc(db, "produits", id), {
-          quantite: nouveauStock
-        });
-      }
-    } catch (error) {
-      console.error("Erreur lors du réapprovisionnement : ", error);
+    const produit = produits.find((p: any) => p.id === id);
+    if (!produit || !Number.isInteger(quantiteAjoutee) || quantiteAjoutee <= 0) {
+      alert("Entrez un nombre entier plus grand que 0.");
+      return;
     }
+    const maintenant = new Date();
+    const lot = writeBatch(db); // tout est enregistré ensemble, ou rien
+    lot.set(doc(collection(db, "approvisionnements")), {
+      produitNom: produit.nom,
+      quantite: quantiteAjoutee,
+      prixAchat: Number(produit.prixAchat) || 0,
+      total: (Number(produit.prixAchat) || 0) * quantiteAjoutee,
+      date: maintenant.toLocaleDateString('fr-FR'),
+      heure: maintenant.toLocaleTimeString('fr-FR').substring(0, 5),
+      timestamp: maintenant.getTime()
+    });
+    lot.update(doc(db, "produits", id), { quantite: increment(quantiteAjoutee) });
+    lot.commit().catch((error) => {
+      console.error("Erreur lors du réapprovisionnement : ", error);
+      alert("Réapprovisionnement refusé par la base de données.");
+    });
   };
   
   return (
@@ -309,14 +316,14 @@ const reapprovisionnerStock = async (id: string, quantiteAjoutee: number) => {
         <div className="bg-slate-800/50 rounded-lg p-3 text-center">
         <p className="text-xs text-slate-400 uppercase mb-1">Valeur du stock</p>
         <p className="text-2xl font-bold text-green-400">
-          {produits.reduce((acc: number, p: any) => acc + (Number(p.prix) * Number(p.quantite)), 0).toLocaleString('fr-FR')} FCFA
+          {produits.reduce((acc: number, p: any) => acc + (Number(p.prix) * Number(p.quantite)), 0).toLocaleString('fr-FR')} {DEVISE}
         </p>
       </div>
 
       <div className="bg-slate-800/50 rounded-lg p-3 text-center">
         <p className="text-xs text-slate-400 uppercase mb-1">Marge Potentielle</p>
         <p className="text-2xl font-bold text-green-400">
-          {produits.reduce((acc: number, p: any) => acc + ((Number(p.prix) - Number(p.prixAchat)) * Number(p.quantite)), 0).toLocaleString('fr-FR')} FCFA
+          {produits.reduce((acc: number, p: any) => acc + ((Number(p.prix) - Number(p.prixAchat)) * Number(p.quantite)), 0).toLocaleString('fr-FR')} {DEVISE}
         </p>
       </div>
 
@@ -351,14 +358,14 @@ const reapprovisionnerStock = async (id: string, quantiteAjoutee: number) => {
             </select>
             <input
               type="number"
-              placeholder="Prix (FCFA)"
+              placeholder="Prix"
               value={formData.prix || ''}
               onChange={(e) => setFormData({ ...formData, prix: Number(e.target.value) })}
               className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm"
             />
             <input
               type="number"
-              placeholder="Prix d'achat (FCFA)"
+              placeholder="Prix d'achat"
               value={formData.prixAchat || ''}
               onChange={(e) => setFormData({ ...formData, prixAchat: Number(e.target.value) })}
               className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white"
@@ -425,7 +432,7 @@ const reapprovisionnerStock = async (id: string, quantiteAjoutee: number) => {
                     )}
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    {p.prix.toLocaleString('fr-FR')} FCFA l'unité
+                    {p.prix.toLocaleString('fr-FR')} {DEVISE} l'unité
                   </p>
                 </div>
 
@@ -487,7 +494,7 @@ const reapprovisionnerStock = async (id: string, quantiteAjoutee: number) => {
                     supprimerProduit(p.id);
                   } else {
                     const mdp = prompt("Entrez le mot de passe Patron pour supprimer :");
-                    if (mdp === "admin123") {
+                    if (mdp === mdpPatron) {
                       supprimerProduit(p.id);
                     } else {
                       alert("Action non autorisée !");
@@ -521,7 +528,8 @@ const ModulePointage = ({ employes }: any) => {
         id: doc.id,
         ...doc.data()
       }));
-      setPointages(pointagesData);
+      const jour = new Date().toDateString();
+      setPointages(recents(pointagesData).filter((p: any) => new Date(p.timestamp).toDateString() === jour));
     });
     return () => unsubscribe();
   }, []);
@@ -805,7 +813,7 @@ useEffect(() => {
   useEffect(() => {
     const unsubscribe = onSnapshot(collection(db, "ventes"), (snapshot) => {
       const ventesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setVentes(ventesData);
+      setVentes(recents(ventesData));
     });
     return () => unsubscribe();
   }, []);
@@ -814,11 +822,14 @@ useEffect(() => {
   useEffect(() => {
     const unsubscribe = onSnapshot(collection(db, "depenses"), (snapshot) => {
       const depensesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setDepenses(depensesData);
+      setDepenses(recents(depensesData));
     });
     return () => unsubscribe();
   }, []);
   
+  // Le patron reste connecté après avoir fermé ou actualisé la page
+  useEffect(() => onAuthStateChanged(getAuth(), (compte) => setEstAdmin(!!compte)), []);
+
     const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault(); // Empêche la page de se recharger
     setLoginError('');
@@ -854,12 +865,21 @@ useEffect(() => {
   }
 };
 
+  const [appros, setAppros] = useState<any[]>([]);
+  const [pointages, setPointages] = useState<any[]>([]);
+  const [onglet, setOnglet] = useState('Tableau de bord');
+  useEffect(() => onSnapshot(collection(db, "approvisionnements"),
+    (s) => setAppros(recents(s.docs.map(d => ({ id: d.id, ...d.data() })))),
+    (error) => console.error("Lecture des approvisionnements refusée :", error)), []);
+  useEffect(() => onSnapshot(collection(db, "pointages"),
+    (s) => setPointages(s.docs.map(d => ({ id: d.id, ...d.data() }))),
+    (error) => console.error("Lecture des pointages refusée :", error)), []);
+  // Employé : la page habituelle. Patron : un onglet à la fois.
+  const voir = (...noms: string[]) => !estAdmin || noms.includes(onglet);
+
   const moyenneMotivation = employes.length > 0
     ? Math.round(employes.reduce((acc: number, e: any) => acc + calculerMotivation(e), 0) / employes.length)
     : 0;
-  const presents = employes.filter((e: any) => e.presence >= 80).length;
-  const retards = employes.filter((e: any) => e.ponctualite < 80 && e.ponctualite >= 60).length;
-  const absents = employes.filter((e: any) => e.presence < 60).length;
 
   const ajouterEmploye = async (data: any) => {
     try {
@@ -944,7 +964,7 @@ useEffect(() => {
       <div className="flex justify-between items-center mb-6 pb-4 border-b border-slate-800">
         <div>
           <h1 className="text-2xl font-bold text-white">BOUTIQUE COCKPIT</h1>
-          <p className="text-xs text-slate-400">Module 3 — Organisation & RH</p>
+          <p className="text-xs text-slate-400">Gestion de la boutique</p>
         </div>
         <div className="flex items-center gap-4">
           <div className="text-right">
@@ -979,20 +999,33 @@ useEffect(() => {
         </div>
       </div>
 
-      <ModulePointage employes={employes} />
+      {estAdmin && (
+        <nav className="flex gap-2 overflow-x-auto mb-6">
+          {['Tableau de bord', 'Ventes & Stock', 'Historique', 'Inventaire', 'Dépenses', 'Présences', 'Équipe'].map(n => (
+            <button key={n} onClick={() => setOnglet(n)}
+              className={`px-4 py-2 rounded-lg whitespace-nowrap text-sm font-bold ${onglet === n ? 'bg-cyan-500 text-slate-900' : 'bg-slate-800 text-slate-300'}`}>{n}</button>
+          ))}
+        </nav>
+      )}
 
-      {estAdmin && <ModuleGraphiques ventes={ventes} depenses={depenses} />}
-       {estAdmin && <ModuleFinance ventes={ventes} depenses={depenses} />}
-      <ModuleVentes produits={produits}/>
-      <ModuleProduits produits={produits} estAdmin={estAdmin} mdpPatron={mdpPatron} />
-      <ModuleCalendrier employes={employes} />
+      {estAdmin && onglet === 'Tableau de bord' && (
+        <>
+          <TableauDeBord produits={produits} ventes={ventes} depenses={depenses} employes={employes} pointages={pointages} />
+          <ModuleGraphiques ventes={ventes} depenses={depenses} />
+          <ResumeJour ventes={ventes} depenses={depenses} appros={appros} />
+        </>
+      )}
+      {estAdmin && onglet === 'Historique' && <Historique ventes={ventes} />}
+      {estAdmin && onglet === 'Inventaire' && <Inventaire produits={produits} ventes={ventes} appros={appros} />}
+      {estAdmin && onglet === 'Dépenses' && <ModuleFinance ventes={ventes} depenses={depenses} />}
+      {estAdmin && onglet === 'Présences' && <Presences employes={employes} pointages={pointages} />}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-        <KpiCard icon={Users} title="Présents" value={`${presents}/${employes.length}`} subtitle="Employés actifs" color="bg-green-500/20 text-green-400" />
-        <KpiCard icon={Clock} title="Retards" value={retards} subtitle="À surveiller" color="bg-orange-500/20 text-orange-400" />
-        <KpiCard icon={AlertTriangle} title="Absents" value={absents} subtitle="Action urgente" color="bg-red-500/20 text-red-400" />
-      </div>
+      {voir('Équipe') && <ModulePointage employes={employes} />}
+      {voir('Ventes & Stock') && <ModuleVentes produits={produits}/>}
+      {voir('Ventes & Stock') && <ModuleProduits produits={produits} estAdmin={estAdmin} mdpPatron={mdpPatron} />}
+      {voir('Équipe') && <ModuleCalendrier employes={employes} />}
 
+      {voir('Équipe') && <>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex flex-col items-center">
           <h2 className="text-sm uppercase tracking-wider text-slate-400 mb-4">Motivation globale</h2>
@@ -1063,6 +1096,8 @@ useEffect(() => {
         </div>
       </div>
 
+      </>}
+
       {showForm && <FormulaireEmploye onAjouter={ajouterEmploye} onFermer={() => setShowForm(false)} />}
       {employeSelectionne && (
         <FicheEmploye employe={employeSelectionne} onFermer={() => setEmployeSelectionne(null)} onSupprimer={supprimerEmploye} />
@@ -1082,7 +1117,7 @@ const ModuleVentes = ({ produits }: any) => {
         id: doc.id,
         ...doc.data()
       })) as any;
-      setVentes(ventesData);
+      setVentes(recents(ventesData));
     });
     return () => unsubscribe();
   }, []);
@@ -1124,7 +1159,8 @@ const ModuleVentes = ({ produits }: any) => {
       const heureStr = maintenant.toLocaleTimeString('fr-FR').substring(0, 5);
       const total = produit.prix * quantiteVente;
       
-      await addDoc(collection(db, "ventes"), {
+      const lot = writeBatch(db); // vente et stock enregistrés ensemble
+      lot.set(doc(collection(db, "ventes")), {
         produitNom: produit.nom,
         quantite: Number(quantiteVente),
         prixUnitaire: Number(produit.prix),
@@ -1134,11 +1170,11 @@ const ModuleVentes = ({ produits }: any) => {
         heure: heureStr,
         timestamp: maintenant.getTime()
       });
-
-      // 2. Mettre à jour le stock du produit dans Firebase
-      const nouveauStock = produit.quantite - quantiteVente;
-      await updateDoc(doc(db, "produits", produit.id), {
-        quantite: nouveauStock
+      lot.update(doc(db, "produits", produit.id), { quantite: increment(-quantiteVente) });
+      // sans "await" : pendant une coupure Internet, l'envoi se fera au retour du réseau
+      lot.commit().catch((error) => {
+        console.error("Erreur lors de la vente : ", error);
+        alert("Vente refusée par la base de données.");
       });
 
       // 3. Afficher le succès et réinitialiser
@@ -1191,12 +1227,12 @@ const ModuleVentes = ({ produits }: any) => {
         <div className="bg-slate-800/50 rounded-lg p-3 text-center">
           <p className="text-xs text-slate-400 uppercase mb-1">CA du jour</p>
           <p className="text-lg font-bold text-green-400">{caDuJour.toLocaleString('fr-FR')}</p>
-          <p className="text-[10px] text-slate-500">FCFA</p>
+          <p className="text-[10px] text-slate-500">{DEVISE}</p>
         </div>
         <div className="bg-slate-800/50 rounded-lg p-3 text-center">
           <p className="text-xs text-slate-400 uppercase mb-1">CA du mois</p>
           <p className="text-lg font-bold text-cyan-400">{caDuMois.toLocaleString('fr-FR')}</p>
-          <p className="text-[10px] text-slate-500">FCFA</p>
+          <p className="text-[10px] text-slate-500">{DEVISE}</p>
         </div>
         <div className="bg-slate-800/50 rounded-lg p-3 text-center">
           <p className="text-xs text-slate-400 uppercase mb-1">Ventes du jour</p>
@@ -1206,7 +1242,7 @@ const ModuleVentes = ({ produits }: any) => {
         <div className="bg-slate-800/50 rounded-lg p-3 text-center">
           <p className="text-xs text-slate-400 uppercase mb-1">Panier moyen</p>
           <p className="text-lg font-bold text-orange-400">{panierMoyen.toLocaleString('fr-FR')}</p>
-          <p className="text-[10px] text-slate-500">FCFA</p>
+          <p className="text-[10px] text-slate-500">{DEVISE}</p>
         </div>
       </div>
 
@@ -1261,7 +1297,7 @@ const ModuleVentes = ({ produits }: any) => {
         {produitSelectionne && quantiteVente > 0 && (
           <div className="mt-3 text-sm text-slate-400">
             Total : <span className="text-green-400 font-bold">
-              {(produitSelectionne.prix * quantiteVente).toLocaleString('fr-FR')} FCFA
+              {(produitSelectionne.prix * quantiteVente).toLocaleString('fr-FR')} {DEVISE}
             </span>
           </div>
         )}
@@ -1303,7 +1339,7 @@ const ModuleVentes = ({ produits }: any) => {
                   </div>
                   <div className="text-right">
                     <div className="text-cyan-400 font-bold">×{p.qte}</div>
-                    <div className="text-slate-500">{p.ca.toLocaleString('fr-FR')} F</div>
+                    <div className="text-slate-500">{p.ca.toLocaleString('fr-FR')} {DEVISE}</div>
                   </div>
                 </div>
               ))}
@@ -1388,7 +1424,7 @@ const ModuleVentes = ({ produits }: any) => {
         <div className={`rounded-xl p-4 border ${beneficeJour >= 0 ? 'bg-green-500/10 border-green-500/30' : 'bg-red-500/10 border-red-500/30'}`}>
           <p className="text-xs uppercase text-slate-400 mb-1">Bénéfice Net (Aujourd'hui)</p>
           <p className={`text-2xl font-bold ${beneficeJour >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-            {beneficeJour.toLocaleString('fr-FR')} FCFA
+            {beneficeJour.toLocaleString('fr-FR')} {DEVISE}
           </p>
           <div className="text-[10px] text-slate-500 mt-1 flex gap-2">
             <span>CA: {caJour.toLocaleString()}</span>
@@ -1398,7 +1434,7 @@ const ModuleVentes = ({ produits }: any) => {
         <div className={`rounded-xl p-4 border ${beneficeMois >= 0 ? 'bg-cyan-500/10 border-cyan-500/30' : 'bg-red-500/10 border-red-500/30'}`}>
           <p className="text-xs uppercase text-slate-400 mb-1">Bénéfice Net (Ce mois)</p>
           <p className={`text-2xl font-bold ${beneficeMois >= 0 ? 'text-cyan-400' : 'text-red-400'}`}>
-            {beneficeMois.toLocaleString('fr-FR')} FCFA
+            {beneficeMois.toLocaleString('fr-FR')} {DEVISE}
           </p>
           <div className="text-[10px] text-slate-500 mt-1 flex gap-2">
             <span>CA: {caMois.toLocaleString()}</span>
@@ -1420,7 +1456,7 @@ const ModuleVentes = ({ produits }: any) => {
               className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm">
               {CATEGORIES_DEPENSES.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-            <input type="number" placeholder="Montant (FCFA)" value={formData.montant || ''}
+            <input type="number" placeholder="Montant" value={formData.montant || ''}
               onChange={(e) => setFormData({ ...formData, montant: Number(e.target.value) })}
               className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white text-sm" />
           </div>
@@ -1445,7 +1481,7 @@ const ModuleVentes = ({ produits }: any) => {
                 <p className="text-xs text-slate-500">{d.categorie} — {d.date}</p>
               </div>
               <div className="flex items-center gap-3">
-                <span className="text-red-400 font-bold">- {d.montant.toLocaleString('fr-FR')} FCFA</span>
+                <span className="text-red-400 font-bold">- {d.montant.toLocaleString('fr-FR')} {DEVISE}</span>
                 <button onClick={() => supprimerDepense(d.id)} className="text-slate-500 hover:text-red-400"><Trash2 size={14} /></button>
               </div>
             </div>
@@ -1456,3 +1492,40 @@ const ModuleVentes = ({ produits }: any) => {
   );
 };
 
+const ResumeJour = ({ ventes, depenses, appros }: any) => {
+  const enISO = (d: Date) => d.toLocaleDateString('sv-SE');
+  const [jour, setJour] = useState(enISO(new Date()));
+  const jourFr = jour.split('-').reverse().join('/');
+  const somme = (liste: any[], champ: string) => liste.reduce((a, x) => a + Number(x[champ] || 0), 0);
+  const blocs = [
+    { titre: 'Ventes', liste: ventes.filter((v: any) => v.date === jourFr), champ: 'total', texte: (v: any) => `${v.heure} · ${v.produitNom} ×${v.quantite}` },
+    { titre: 'Dépenses', liste: depenses.filter((d: any) => d.date === jourFr), champ: 'montant', texte: (d: any) => `${d.categorie} · ${d.description}` },
+    { titre: 'Approvisionnements', liste: appros.filter((a: any) => a.date === jourFr), champ: 'total', texte: (a: any) => `${a.heure} · ${a.produitNom} ×${a.quantite}` },
+  ];
+
+  return (
+    <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 mb-6">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+        <h2 className="text-sm uppercase tracking-wider text-slate-400">Résumé de la journée</h2>
+        <input type="date" value={jour} onChange={(e) => setJour(e.target.value)}
+          className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-white" />
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {blocs.map(b => (
+          <div key={b.titre} className="bg-slate-800/50 rounded-lg p-3">
+            <p className="text-xs text-slate-400 uppercase">{b.titre} ({b.liste.length})</p>
+            <p className="text-2xl font-bold text-cyan-400 mb-2">{somme(b.liste, b.champ).toLocaleString('fr-FR')} {DEVISE}</p>
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+              {b.liste.map((x: any) => (
+                <div key={x.id} className="flex justify-between gap-2 text-xs text-slate-300">
+                  <span>{b.texte(x)}</span>
+                  <span>{Number(x[b.champ]).toLocaleString('fr-FR')}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

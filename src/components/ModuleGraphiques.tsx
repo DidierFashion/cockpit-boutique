@@ -1,4 +1,5 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { DEVISE } from './commun';
 
 export default function ModuleGraphiques({ ventes, depenses }: any) {
   // 1. Préparer les données pour le graphique des ventes (par jour)
@@ -9,7 +10,9 @@ export default function ModuleGraphiques({ ventes, depenses }: any) {
     return acc;
   }, {});
 
-  const dataVentes = Object.values(ventesParJour).slice(-7); // On garde les 7 derniers jours
+  const dataVentes = Object.values(ventesParJour)
+    .sort((x: any, y: any) => x.date.split('/').reverse().join('').localeCompare(y.date.split('/').reverse().join('')))
+    .slice(-7); // On garde les 7 derniers jours
 
   // 2. Préparer les données pour le graphique des dépenses (par catégorie)
   const depensesParCategorie = depenses.reduce((acc: any, d: any) => {
@@ -38,7 +41,7 @@ export default function ModuleGraphiques({ ventes, depenses }: any) {
                 <XAxis dataKey="date" stroke="#94a3b8" fontSize={12} />
                 <YAxis stroke="#94a3b8" fontSize={12} />
                 <Tooltip contentStyle={{ backgroundColor: '#1e293b', border: 'none', color: '#fff' }} />
-                <Bar dataKey="total" fill="#22d3ee" radius={[4, 4, 0, 0]} name="Ventes (FCFA)" />
+                <Bar dataKey="total" fill="#22d3ee" radius={[4, 4, 0, 0]} name={`Ventes (${DEVISE})`} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -54,7 +57,7 @@ export default function ModuleGraphiques({ ventes, depenses }: any) {
                 <XAxis type="number" stroke="#94a3b8" fontSize={12} />
                 <YAxis dataKey="categorie" type="category" stroke="#94a3b8" fontSize={12} width={80} />
                 <Tooltip contentStyle={{ backgroundColor: '#1e293b', border: 'none', color: '#fff' }} />
-                <Bar dataKey="total" fill="#f97316" radius={[0, 4, 4, 0]} name="Dépenses (FCFA)" />
+                <Bar dataKey="total" fill="#f97316" radius={[0, 4, 4, 0]} name={`Dépenses (${DEVISE})`} />
               </BarChart>
             </ResponsiveContainer>
           </div>
