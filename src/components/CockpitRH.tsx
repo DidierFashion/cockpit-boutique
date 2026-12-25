@@ -7,6 +7,7 @@ import ModuleGraphiques from './ModuleGraphiques';
 import TableauDeBord from './TableauDeBord';
 import Historique from './Historique';
 import Inventaire from './Inventaire';
+import Approvisionnement from './Approvisionnement';
 import Presences from './Presences';
 import { DEVISE } from './commun';
 
@@ -1001,7 +1002,7 @@ useEffect(() => {
 
       {estAdmin && (
         <nav className="flex gap-2 overflow-x-auto mb-6">
-          {['Tableau de bord', 'Ventes & Stock', 'Historique', 'Inventaire', 'Dépenses', 'Présences', 'Équipe'].map(n => (
+          {['Tableau de bord', 'Ventes & Stock', 'Approvisionnement', 'Historique', 'Inventaire', 'Dépenses', 'Présences', 'Équipe'].map(n => (
             <button key={n} onClick={() => setOnglet(n)}
               className={`px-4 py-2 rounded-lg whitespace-nowrap text-sm font-bold ${onglet === n ? 'bg-cyan-500 text-slate-900' : 'bg-slate-800 text-slate-300'}`}>{n}</button>
           ))}
@@ -1015,6 +1016,7 @@ useEffect(() => {
           <ResumeJour ventes={ventes} depenses={depenses} appros={appros} />
         </>
       )}
+      {estAdmin && onglet === 'Approvisionnement' && <Approvisionnement produits={produits} ventes={ventes} appros={appros} ouvrirInventaire={() => setOnglet('Inventaire')} />}
       {estAdmin && onglet === 'Historique' && <Historique ventes={ventes} />}
       {estAdmin && onglet === 'Inventaire' && <Inventaire produits={produits} ventes={ventes} appros={appros} />}
       {estAdmin && onglet === 'Dépenses' && <ModuleFinance ventes={ventes} depenses={depenses} />}
